@@ -59,31 +59,8 @@ export const AuthProvider = ({ children }) => {
     try {
       setError(null);
       
-      // First, check if the backend is even responding
-      let backendHealthy = false;
-      try {
-        const healthRes = await axios.get('https://track-my-rupees-backend.onrender.com/api/health', {
-          timeout: 3000
-        });
-        backendHealthy = healthRes.data.mongodb === 'connected';
-        
-        if (!backendHealthy) {
-          const dbStatus = healthRes.data.mongodb;
-          if (dbStatus === 'disconnected') {
-            setError('Backend database is not connected. Please try again later.');
-            console.error('Database disconnected');
-            return false;
-          }
-        }
-      } catch (healthErr) {
-        setError('Backend server is not responding. Please try again later.');
-        console.error('Backend health check failed:', healthErr.message);
-        return false;
-      }
-
-      // If backend is healthy, attempt login
       const res = await axios.post('https://track-my-rupees-backend.onrender.com/api/auth/login', { email, password }, {
-        timeout: 10000
+        timeout: 30000
       });
       
       localStorage.setItem('token', res.data.token);
@@ -114,28 +91,8 @@ export const AuthProvider = ({ children }) => {
     try {
       setError(null);
       
-      // First, check if the backend is even responding
-      let backendHealthy = false;
-      try {
-        const healthRes = await axios.get('https://track-my-rupees-backend.onrender.com/api/health', {
-          timeout: 3000
-        });
-        backendHealthy = healthRes.data.mongodb === 'connected';
-        
-        if (!backendHealthy) {
-          const dbStatus = healthRes.data.mongodb;
-          if (dbStatus === 'disconnected') {
-            setError('Backend database is not connected. Please try again later.');
-            return false;
-          }
-        }
-      } catch (healthErr) {
-        setError('Backend server is not responding. Please try again later.');
-        return false;
-      }
-
       const res = await axios.post('https://track-my-rupees-backend.onrender.com/api/auth/register', { name, email, password }, {
-        timeout: 10000
+        timeout: 30000
       });
       
       localStorage.setItem('token', res.data.token);

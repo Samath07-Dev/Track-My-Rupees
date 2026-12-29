@@ -17,39 +17,52 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cors());
 
-// Track MongoDB connection status
-let mongoConnected = false;
+// Helper to read live MongoDB connection state (1 = connected)
+const isMongoConnected = () => mongoose.connection.readyState === 1;
 
-// MongoDB connection with retry logic
+let retryTimer = null;
+let isConnecting = false;
+
+// MongoDB connection with single-flight retry logic (only for initial failures)
 const connectMongoDB = async () => {
+  if (isConnecting || isMongoConnected()) return;
+  isConnecting = true;
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+
   try {
     await mongoose.connect(process.env.MONGO_URI, {
       maxPoolSize: 10,
-      minPoolSize: 5,
+      minPoolSize: 1,
       socketTimeoutMS: 45000,
-      serverSelectionTimeoutMS: 5000,
+      serverSelectionTimeoutMS: 15000,
       retryWrites: true,
       w: 'majority'
     });
-    mongoConnected = true;
-    console.log(`[${new Date().toISOString()}] ✓ MongoDB connected successfully`);
   } catch (err) {
-    mongoConnected = false;
     console.error(`[${new Date().toISOString()}] ✗ MongoDB connection error:`, err.message);
-    // Retry connection after 5 seconds
-    setTimeout(connectMongoDB, 5000);
+    retryTimer = setTimeout(connectMongoDB, 5000);
+  } finally {
+    isConnecting = false;
   }
 };
 
-// Handle MongoDB disconnection
+// Track MongoDB lifecycle events (let Mongoose auto-reconnect after initial connect)
+mongoose.connection.on('connected', () => {
+  console.log(`[${new Date().toISOString()}] ✓ MongoDB connected successfully`);
+});
+
+mongoose.connection.on('reconnected', () => {
+  console.log(`[${new Date().toISOString()}] ✓ MongoDB reconnected successfully`);
+});
+
 mongoose.connection.on('disconnected', () => {
-  mongoConnected = false;
-  console.warn(`[${new Date().toISOString()}] ⚠ MongoDB disconnected, attempting to reconnect...`);
-  setTimeout(connectMongoDB, 5000);
+  console.warn(`[${new Date().toISOString()}] ⚠ MongoDB disconnected`);
 });
 
 mongoose.connection.on('error', (err) => {
-  mongoConnected = false;
   console.error(`[${new Date().toISOString()}] ✗ MongoDB error:`, err.message);
 });
 
@@ -58,9 +71,10 @@ connectMongoDB();
 
 // ==================== HEALTH CHECK ENDPOINT ====================
 app.get('/api/health', (req, res) => {
+  const connected = isMongoConnected();
   res.json({
     status: 'ok',
-    mongodb: mongoConnected ? 'connected' : 'disconnected',
+    mongodb: connected ? 'connected' : 'disconnected',
     timestamp: new Date().toISOString(),
     uptime: process.uptime()
   });
@@ -74,7 +88,7 @@ app.post('/api/auth/register', async (req, res) => {
     const { name, email, password } = req.body;
 
     // Check if MongoDB is connected
-    if (!mongoConnected) {
+    if (!isMongoConnected()) {
       console.error(`[${new Date().toISOString()}] ✗ Registration attempt with MongoDB disconnected`);
       return res.status(503).json({ 
         message: 'Database service is unavailable. Please ensure MongoDB is running and restart the server.' 
@@ -119,7 +133,7 @@ app.post('/api/auth/login', async (req, res) => {
     const { email, password } = req.body;
 
     // Check if MongoDB is connected
-    if (!mongoConnected) {
+    if (!isMongoConnected()) {
       console.error(`[${new Date().toISOString()}] ✗ Login attempt with MongoDB disconnected`);
       return res.status(503).json({ 
         message: 'Database service is unavailable. Please ensure MongoDB is running and restart the server.' 
