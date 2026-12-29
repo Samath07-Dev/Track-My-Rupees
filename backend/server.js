@@ -22,8 +22,31 @@ const isMongoConnected = () => mongoose.connection.readyState === 1;
 
 let retryTimer = null;
 let isConnecting = false;
+let lastMongoError = null;
 
-// MongoDB connection with single-flight retry logic (only for initial failures)
+// Return a safe, secret-free summary of a MongoDB error
+const summarizeMongoError = (err) => {
+  if (!err) return null;
+  const msg = String(err.message || '');
+  let hint = 'unknown';
+  if (!process.env.MONGO_URI) hint = 'missing_mongo_uri';
+  else if (/auth/i.test(msg) || err.code === 18) hint = 'auth_failed';
+  else if (/whitelist|ip|not allowed|ECONNREFUSED|Could not connect to any servers/i.test(msg)) hint = 'network_or_ip_whitelist';
+  else if (/ENOTFOUND|querySrv|DNS/i.test(msg)) hint = 'dns_error';
+  else if (/timed out|ETIMEDOUT/i.test(msg)) hint = 'timeout';
+  else if (/TLS|SSL|alert/i.test(msg)) hint = 'tls_error';
+  return { name: err.name || 'Error', code: err.code || null, hint };
+};
+
+const scheduleReconnect = (delayMs = 10000) => {
+  if (retryTimer || isConnecting || isMongoConnected()) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    connectMongoDB();
+  }, delayMs);
+};
+
+// MongoDB connection with single-flight retry logic
 const connectMongoDB = async () => {
   if (isConnecting || isMongoConnected()) return;
   isConnecting = true;
@@ -41,28 +64,44 @@ const connectMongoDB = async () => {
       retryWrites: true,
       w: 'majority'
     });
+    lastMongoError = null;
   } catch (err) {
+    lastMongoError = summarizeMongoError(err);
     console.error(`[${new Date().toISOString()}] ✗ MongoDB connection error:`, err.message);
-    retryTimer = setTimeout(connectMongoDB, 5000);
+    isConnecting = false;
+    scheduleReconnect(10000);
+    return;
   } finally {
     isConnecting = false;
   }
 };
 
-// Track MongoDB lifecycle events (let Mongoose auto-reconnect after initial connect)
+// Track MongoDB lifecycle events
 mongoose.connection.on('connected', () => {
+  lastMongoError = null;
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
   console.log(`[${new Date().toISOString()}] ✓ MongoDB connected successfully`);
 });
 
 mongoose.connection.on('reconnected', () => {
+  lastMongoError = null;
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
   console.log(`[${new Date().toISOString()}] ✓ MongoDB reconnected successfully`);
 });
 
 mongoose.connection.on('disconnected', () => {
   console.warn(`[${new Date().toISOString()}] ⚠ MongoDB disconnected`);
+  scheduleReconnect(10000);
 });
 
 mongoose.connection.on('error', (err) => {
+  lastMongoError = summarizeMongoError(err);
   console.error(`[${new Date().toISOString()}] ✗ MongoDB error:`, err.message);
 });
 
@@ -75,6 +114,8 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     mongodb: connected ? 'connected' : 'disconnected',
+    readyState: mongoose.connection.readyState,
+    lastError: connected ? null : lastMongoError,
     timestamp: new Date().toISOString(),
     uptime: process.uptime()
   });
