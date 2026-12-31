@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { PlusCircle, Calendar, Hash, Tag, Type, CheckCircle2, AlertCircle } from 'lucide-react';
+import { PlusCircle, Calendar, Hash, Tag, Type, CheckCircle2, AlertCircle, FileText } from 'lucide-react';
+import { toLocalDateInputValue } from '../utils/transactionUtils';
 
 export default function AddTransaction({ onAdd }) {
   const navigate = useNavigate();
@@ -8,7 +9,8 @@ export default function AddTransaction({ onAdd }) {
     amount: '',
     type: 'Expense',
     category: 'Food',
-    date: new Date().toISOString().split('T')[0]
+    date: toLocalDateInputValue(),
+    description: ''
   });
   
   const [showToast, setShowToast] = useState(false);
@@ -40,7 +42,8 @@ export default function AddTransaction({ onAdd }) {
       amount: parseFloat(formData.amount),
       type: formData.type.toLowerCase(),
       category: formData.category,
-      date: new Date(formData.date).toISOString()
+      description: formData.description.trim(),
+      date: new Date(`${formData.date}T12:00:00`).toISOString()
     });
     setIsLoading(false);
     
@@ -151,6 +154,21 @@ export default function AddTransaction({ onAdd }) {
                 <option key={cat} value={cat}>{cat}</option>
               ))}
             </select>
+          </div>
+
+          <div className="form-group" style={{ margin: 0 }}>
+            <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <FileText size={16} /> Description / Note (Optional)
+            </label>
+            <input
+              type="text"
+              name="description"
+              className="form-control"
+              placeholder="e.g. July grocery bill, Freelance project..."
+              value={formData.description}
+              onChange={handleChange}
+              disabled={isLoading}
+            />
           </div>
 
           <button type="submit" className="btn-primary" style={{ marginTop: '16px', fontSize: '16px', padding: '16px', opacity: isLoading ? 0.6 : 1, cursor: isLoading ? 'not-allowed' : 'pointer' }} disabled={isLoading}>

@@ -1,8 +1,23 @@
-import { useState, useEffect, useContext } from 'react';
+import { useState, useEffect, useContext, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PieChart, Pie, Cell, LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from 'recharts';
-import { ArrowUpRight, ArrowDownRight, DollarSign, TrendingUp, PlusCircle, Wallet } from 'lucide-react';
+import { ArrowUpRight, ArrowDownRight, DollarSign, TrendingUp, PlusCircle, Wallet, SearchX } from 'lucide-react';
 import { AuthContext } from '../context/AuthContext';
+import PeriodSelector from '../components/PeriodSelector';
+import {
+  toLocalDateInputValue,
+  toLocalMonthInputValue,
+  getAvailableYears,
+  filterTransactionsByPeriod,
+  getPreviousPeriodTransactions,
+  calculateTotals,
+  calculatePercentageChange,
+  formatPeriodLabel,
+  formatPreviousPeriodShortLabel,
+  formatTransactionDate,
+  matchesTransactionQuery,
+  buildCashFlowSeries
+} from '../utils/transactionUtils';
 
 const COLORS = ['#818cf8', '#10b981', '#ef4444', '#f59e0b', '#94a3b8', '#a855f7'];
 
@@ -12,105 +27,106 @@ const AnimatedCounter = ({ value, prefix = '' }) => {
 
   useEffect(() => {
     let startTimestamp = null;
-    const duration = 1000;
+    const duration = 600;
     const step = (timestamp) => {
       if (!startTimestamp) startTimestamp = timestamp;
       const progress = Math.min((timestamp - startTimestamp) / duration, 1);
-      // easeOutExpo
       const easeProgress = progress === 1 ? 1 : 1 - Math.pow(2, -10 * progress);
       setDisplayValue(value * easeProgress);
       if (progress < 1) {
         window.requestAnimationFrame(step);
       }
     };
-    window.requestAnimationFrame(step);
+    const frameId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(frameId);
   }, [value]);
 
-  return <span>{prefix}{displayValue.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</span>;
+  return <span>{prefix}{Math.round(displayValue).toLocaleString()}</span>;
 };
 
-export default function Dashboard({ transactions = [], isDarkMode, searchQuery }) {
+export default function Dashboard({ transactions = [], isDarkMode, searchQuery = '' }) {
   const navigate = useNavigate();
-  
-  // Ensure transactions is an array
-  const txList = Array.isArray(transactions) ? transactions : [];
-  
-  // Debug logging
-  console.log('Dashboard received transactions:', txList);
-  console.log('Transaction types:', txList.map(t => ({ type: t.type, amount: t.amount, typeof: typeof t.amount })));
-  
-  // Filter transactions based on search query
-  const filteredTransactions = txList.filter(t => {
-    if (!searchQuery.trim()) return true;
-    const query = searchQuery.toLowerCase();
-    return (
-      t.category.toLowerCase().includes(query) ||
-      t.amount.toString().includes(query) ||
-      t.description?.toLowerCase().includes(query) ||
-      t.type.toLowerCase().includes(query)
-    );
-  });
-
-  const isEmpty = filteredTransactions.length === 0;
-  const totalIncome = filteredTransactions.filter(t => t.type?.toLowerCase() === 'income').reduce((acc, curr) => acc + (curr.amount || 0), 0);
-  const totalExpense = filteredTransactions.filter(t => t.type?.toLowerCase() === 'expense').reduce((acc, curr) => acc + (curr.amount || 0), 0);
-  const totalBalance = totalIncome - totalExpense;
-  
-  console.log('Totals:', { totalIncome, totalExpense, totalBalance });
-
-  const expenseByCategory = filteredTransactions
-    .filter(t => t.type?.toLowerCase() === 'expense')
-    .reduce((acc, t) => {
-      acc[t.category] = (acc[t.category] || 0) + (t.amount || 0);
-      return acc;
-    }, {});
-    
-  const pieData = Object.keys(expenseByCategory).map(key => ({
-    name: key,
-    value: expenseByCategory[key]
-  }));
-
   const { user } = useContext(AuthContext);
 
-  // Build months dynamically from min(signup, transactions) → max(now+1, transactions)
-  const monthlyData = (() => {
-    const now = new Date();
-    const signupDate = user?.createdAt ? new Date(user.createdAt) : now;
-    
-    // Find absolute min and max years/months for the chart
-    const transactionDates = filteredTransactions.map(t => new Date(t.date));
-    const allDates = [
-      new Date(signupDate.getFullYear(), signupDate.getMonth() - 1, 1), // One month before signup
-      new Date(now.getFullYear(), now.getMonth() + 1, 1),           // One month after now
-      ...transactionDates
-    ];
+  const now = useMemo(() => new Date(), []);
+  const [periodMode, setPeriodMode] = useState('all');
+  const [selectedDate, setSelectedDate] = useState(() => toLocalDateInputValue(now));
+  const [selectedMonth, setSelectedMonth] = useState(() => toLocalMonthInputValue(now));
+  const [selectedYear, setSelectedYear] = useState(() => now.getFullYear());
 
-    const minDate = new Date(Math.min(...allDates));
-    const maxDate = new Date(Math.max(...allDates));
+  const txList = useMemo(() => (Array.isArray(transactions) ? transactions : []), [transactions]);
+  const availableYears = useMemo(() => getAvailableYears(txList), [txList]);
+  const hasSearchQuery = Boolean(searchQuery.trim());
 
-    const months = [];
-    let y = minDate.getFullYear();
-    let m = minDate.getMonth();
-    
-    const targetY = maxDate.getFullYear();
-    const targetM = maxDate.getMonth();
-
-    while (y < targetY || (y === targetY && m <= targetM)) {
-      months.push({ year: y, month: m, name: new Date(y, m, 1).toLocaleString('default', { month: 'short' }) });
-      m++;
-      if (m > 11) { m = 0; y++; }
+  // When searchQuery is active, search across all periods (e.g. "July expense")
+  // Otherwise, filter by the selected Daily / Monthly / Yearly / All period.
+  const filteredTransactions = useMemo(() => {
+    if (hasSearchQuery) {
+      return txList.filter((t) => matchesTransactionQuery(t, searchQuery));
     }
+    return filterTransactionsByPeriod(txList, periodMode, selectedDate, selectedMonth, selectedYear);
+  }, [txList, hasSearchQuery, searchQuery, periodMode, selectedDate, selectedMonth, selectedYear]);
 
-    return months.map(({ year, month, name }) => {
-      const income = filteredTransactions
-        .filter(t => { const td = new Date(t.date); return t.type?.toLowerCase() === 'income' && td.getFullYear() === year && td.getMonth() === month; })
-        .reduce((sum, t) => sum + (t.amount || 0), 0);
-      const expense = filteredTransactions
-        .filter(t => { const td = new Date(t.date); return t.type?.toLowerCase() === 'expense' && td.getFullYear() === year && td.getMonth() === month; })
-        .reduce((sum, t) => sum + (t.amount || 0), 0);
-      return { name, income: Math.round(income), expense: Math.round(expense) };
-    });
-  })();
+  const hasNoTransactionsAtAll = txList.length === 0 && !hasSearchQuery;
+  const hasNoFilteredResults = filteredTransactions.length === 0 && !hasNoTransactionsAtAll;
+
+  const { income: totalIncome, expense: totalExpense, balance: totalBalance } = useMemo(
+    () => calculateTotals(filteredTransactions),
+    [filteredTransactions]
+  );
+
+  // Real period-over-period comparison (hidden in All Time or Search mode)
+  const prevTotals = useMemo(() => {
+    if (hasSearchQuery || periodMode === 'all') return null;
+    const prevTx = getPreviousPeriodTransactions(txList, periodMode, selectedDate, selectedMonth, selectedYear);
+    return prevTx ? calculateTotals(prevTx) : null;
+  }, [txList, hasSearchQuery, periodMode, selectedDate, selectedMonth, selectedYear]);
+
+  const incomeChange = prevTotals ? calculatePercentageChange(totalIncome, prevTotals.income) : null;
+  const expenseChange = prevTotals ? calculatePercentageChange(totalExpense, prevTotals.expense) : null;
+  const prevLabel = formatPreviousPeriodShortLabel(periodMode);
+  const periodLabel = hasSearchQuery
+    ? `Search: "${searchQuery.trim()}"`
+    : formatPeriodLabel(periodMode, selectedDate, selectedMonth, selectedYear);
+
+  const pieData = useMemo(() => {
+    const expenseByCategory = filteredTransactions
+      .filter((t) => t.type?.toLowerCase() === 'expense')
+      .reduce((acc, t) => {
+        const key = t.category || 'Other';
+        acc[key] = (acc[key] || 0) + (Number(t.amount) || 0);
+        return acc;
+      }, {});
+
+    return Object.keys(expenseByCategory).map((key) => ({
+      name: key,
+      value: expenseByCategory[key]
+    }));
+  }, [filteredTransactions]);
+
+  const chartSeries = useMemo(() => {
+    // For daily/monthly/yearly/all, pass the appropriate source list
+    const sourceList = hasSearchQuery ? filteredTransactions : txList;
+    return buildCashFlowSeries(
+      sourceList,
+      periodMode,
+      selectedDate,
+      selectedMonth,
+      selectedYear,
+      user?.createdAt,
+      hasSearchQuery
+    );
+  }, [hasSearchQuery, filteredTransactions, txList, periodMode, selectedDate, selectedMonth, selectedYear, user?.createdAt]);
+
+  const chartTitle = hasSearchQuery
+    ? 'Cash Flow Trends (Matching Results)'
+    : periodMode === 'daily'
+    ? 'Cash Flow (Prev Day vs Selected Day)'
+    : periodMode === 'monthly'
+    ? `Daily Cash Flow (${formatPeriodLabel('monthly', selectedDate, selectedMonth, selectedYear)})`
+    : periodMode === 'yearly'
+    ? `Monthly Cash Flow (${selectedYear})`
+    : 'Cash Flow Trends';
 
   const axisColor = isDarkMode ? '#94a3b8' : '#64748b';
   const tooltipStyle = {
@@ -123,9 +139,23 @@ export default function Dashboard({ transactions = [], isDarkMode, searchQuery }
 
   return (
     <div className="dashboard-grid">
+      <div style={{ gridColumn: '1 / -1' }}>
+        <PeriodSelector
+          periodMode={periodMode}
+          setPeriodMode={setPeriodMode}
+          selectedDate={selectedDate}
+          setSelectedDate={setSelectedDate}
+          selectedMonth={selectedMonth}
+          setSelectedMonth={setSelectedMonth}
+          selectedYear={selectedYear}
+          setSelectedYear={setSelectedYear}
+          availableYears={availableYears}
+          searchQuery={searchQuery}
+        />
+      </div>
 
-      {/* Empty State for new users */}
-      {isEmpty && (
+      {/* Empty State for brand new users */}
+      {hasNoTransactionsAtAll && (
         <div style={{
           gridColumn: '1 / -1',
           display: 'flex',
@@ -150,7 +180,7 @@ export default function Dashboard({ transactions = [], isDarkMode, searchQuery }
           <div>
             <h2 style={{ fontSize: '22px', fontWeight: 700, color: 'var(--text-main)', marginBottom: '8px' }}>Welcome! Your wallet is ready 🎉</h2>
             <p style={{ color: 'var(--text-muted)', fontSize: '15px', maxWidth: '380px', lineHeight: 1.6 }}>
-              You don't have any transactions yet. Add your first income or expense to start tracking your finances.
+              You don&apos;t have any transactions yet. Add your first income or expense to start tracking your finances.
             </p>
           </div>
           <button
@@ -163,13 +193,52 @@ export default function Dashboard({ transactions = [], isDarkMode, searchQuery }
           </button>
         </div>
       )}
+
+      {/* No matching results state for search or empty period */}
+      {hasNoFilteredResults && (
+        <div className="card" style={{
+          gridColumn: '1 / -1',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '16px',
+          padding: '20px 24px'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+            <SearchX size={24} color="var(--text-muted)" />
+            <div>
+              <h3 style={{ fontSize: '16px', fontWeight: 600, color: 'var(--text-main)' }}>
+                No transactions found for {periodLabel}
+              </h3>
+              <p style={{ color: 'var(--text-muted)', fontSize: '13px', marginTop: '2px' }}>
+                {hasSearchQuery
+                  ? 'Try searching a month name (e.g. "July"), type ("July expense"), year ("2026"), or category.'
+                  : 'Try switching to another date, month, year, or view All Time.'}
+              </p>
+            </div>
+          </div>
+          {!hasSearchQuery && periodMode !== 'all' && (
+            <button
+              type="button"
+              className="period-tab active"
+              onClick={() => setPeriodMode('all')}
+            >
+              Show All Time
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="summary-cards-wrapper">
         <div className="card" style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
           <div style={{ background: 'linear-gradient(135deg, var(--primary), #b4b4ff)', padding: '18px', borderRadius: '50%', color: 'white', boxShadow: '0 8px 16px rgba(99, 102, 241, 0.3)' }}>
             <DollarSign size={28} />
           </div>
           <div style={{ flex: 1 }}>
-            <div className="card-title" style={{ marginBottom: '4px' }}>Total Balance</div>
+            <div className="card-title" style={{ marginBottom: '4px' }}>
+              {hasSearchQuery || periodMode !== 'all' ? `Balance (${periodLabel})` : 'Total Balance'}
+            </div>
             <h2 style={{ fontSize: '32px', color: 'var(--text-main)', fontWeight: 700, letterSpacing: '-1px', display: 'flex', alignItems: 'baseline', gap: '8px' }}>
               <AnimatedCounter value={totalBalance} prefix="₹" />
             </h2>
@@ -181,14 +250,27 @@ export default function Dashboard({ transactions = [], isDarkMode, searchQuery }
             <ArrowUpRight size={28} />
           </div>
           <div style={{ flex: 1 }}>
-            <div className="card-title" style={{ marginBottom: '4px' }}>Total Income</div>
-            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', width: '100%' }}>
+            <div className="card-title" style={{ marginBottom: '4px' }}>
+              {hasSearchQuery || periodMode !== 'all' ? 'Income' : 'Total Income'}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', width: '100%', gap: '8px', flexWrap: 'wrap' }}>
               <h2 style={{ fontSize: '32px', color: 'var(--text-main)', fontWeight: 700, letterSpacing: '-1px' }}>
                 <AnimatedCounter value={totalIncome} prefix="₹" />
               </h2>
-              <span style={{ display: 'flex', alignItems: 'center', fontSize: '13px', fontWeight: 600, color: 'var(--success)', background: 'var(--success-light)', padding: '4px 8px', borderRadius: '20px' }}>
-                <TrendingUp size={14} style={{ marginRight: '4px' }}/> +12.5%
-              </span>
+              {incomeChange !== null && (
+                <span
+                  title={prevLabel}
+                  style={{
+                    display: 'flex', alignItems: 'center', fontSize: '12px', fontWeight: 600,
+                    color: incomeChange >= 0 ? 'var(--success)' : 'var(--danger)',
+                    background: incomeChange >= 0 ? 'var(--success-light)' : 'var(--danger-light)',
+                    padding: '4px 8px', borderRadius: '20px'
+                  }}
+                >
+                  <TrendingUp size={13} style={{ marginRight: '4px' }} />
+                  {incomeChange >= 0 ? '+' : ''}{incomeChange.toFixed(1)}%
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -198,14 +280,27 @@ export default function Dashboard({ transactions = [], isDarkMode, searchQuery }
             <ArrowDownRight size={28} />
           </div>
           <div style={{ flex: 1 }}>
-            <div className="card-title" style={{ marginBottom: '4px' }}>Total Expenses</div>
-            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', width: '100%' }}>
+            <div className="card-title" style={{ marginBottom: '4px' }}>
+              {hasSearchQuery || periodMode !== 'all' ? 'Expenses' : 'Total Expenses'}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', width: '100%', gap: '8px', flexWrap: 'wrap' }}>
               <h2 style={{ fontSize: '32px', color: 'var(--text-main)', fontWeight: 700, letterSpacing: '-1px' }}>
                 <AnimatedCounter value={totalExpense} prefix="₹" />
               </h2>
-              <span style={{ display: 'flex', alignItems: 'center', fontSize: '13px', fontWeight: 600, color: 'var(--danger)', background: 'var(--danger-light)', padding: '4px 8px', borderRadius: '20px' }}>
-                <ArrowDownRight size={14} style={{ marginRight: '4px' }}/> -4.2%
-              </span>
+              {expenseChange !== null && (
+                <span
+                  title={prevLabel}
+                  style={{
+                    display: 'flex', alignItems: 'center', fontSize: '12px', fontWeight: 600,
+                    color: expenseChange <= 0 ? 'var(--success)' : 'var(--danger)',
+                    background: expenseChange <= 0 ? 'var(--success-light)' : 'var(--danger-light)',
+                    padding: '4px 8px', borderRadius: '20px'
+                  }}
+                >
+                  {expenseChange >= 0 ? <ArrowUpRight size={13} style={{ marginRight: '4px' }} /> : <ArrowDownRight size={13} style={{ marginRight: '4px' }} />}
+                  {expenseChange >= 0 ? '+' : ''}{expenseChange.toFixed(1)}%
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -213,30 +308,29 @@ export default function Dashboard({ transactions = [], isDarkMode, searchQuery }
 
       <div className="charts-wrapper">
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, 1fr)', gap: '28px' }}>
-          
           {/* Animated Line Chart */}
           <div className="card" style={{ gridColumn: 'span 7' }}>
-            <h3 className="card-title">Cash Flow Trends</h3>
+            <h3 className="card-title">{chartTitle}</h3>
             <div style={{ height: '320px', width: '100%', marginTop: '20px', display: 'flex' }}>
               <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                <LineChart data={monthlyData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                <LineChart data={chartSeries} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: axisColor, fontSize: 13 }} dy={10} />
                   <YAxis axisLine={false} tickLine={false} tick={{ fill: axisColor, fontSize: 13 }} />
                   <Tooltip contentStyle={tooltipStyle} itemStyle={{ fontWeight: 600 }} />
                   <Legend iconType="circle" wrapperStyle={{ paddingTop: '20px' }} />
-                  <Line type="monotone" dataKey="income" stroke="var(--success)" strokeWidth={4} activeDot={{ r: 8, strokeWidth: 0 }} dot={{ r: 4, strokeWidth: 2 }} animationDuration={1500} />
-                  <Line type="monotone" dataKey="expense" stroke="var(--danger)" strokeWidth={4} activeDot={{ r: 8, strokeWidth: 0 }} dot={{ r: 4, strokeWidth: 2 }} animationDuration={1500} />
+                  <Line type="monotone" dataKey="income" stroke="var(--success)" strokeWidth={4} activeDot={{ r: 8, strokeWidth: 0 }} dot={{ r: 4, strokeWidth: 2 }} animationDuration={1000} />
+                  <Line type="monotone" dataKey="expense" stroke="var(--danger)" strokeWidth={4} activeDot={{ r: 8, strokeWidth: 0 }} dot={{ r: 4, strokeWidth: 2 }} animationDuration={1000} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
           </div>
 
-          {/* Donut Chart — hidden when no expenses */}
+          {/* Donut Chart */}
           <div className="card" style={{ gridColumn: 'span 5' }}>
             <h3 className="card-title">Expense Breakdown</h3>
             <div style={{ height: '320px', width: '100%', marginTop: '20px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               {pieData.length === 0 ? (
-                <p style={{ color: 'var(--text-muted)', fontSize: '14px' }}>No expenses to display yet.</p>
+                <p style={{ color: 'var(--text-muted)', fontSize: '14px' }}>No expenses to display for this view.</p>
               ) : (
                 <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                   <PieChart>
@@ -244,13 +338,13 @@ export default function Dashboard({ transactions = [], isDarkMode, searchQuery }
                       data={pieData}
                       cx="50%"
                       cy="50%"
-                      innerRadius={80}  
+                      innerRadius={80}
                       outerRadius={110}
                       paddingAngle={8}
                       dataKey="value"
                       stroke="none"
                       cornerRadius={6}
-                      animationDuration={1500}
+                      animationDuration={1000}
                       animationEasing="ease-out"
                     >
                       {pieData.map((entry, index) => (
@@ -268,10 +362,32 @@ export default function Dashboard({ transactions = [], isDarkMode, searchQuery }
 
         {/* Transactions Table */}
         <div className="card" style={{ padding: '14px', maxWidth: '900px', margin: '0 auto', width: '100%' }}>
-          <h3 className="card-title">Recent Transactions</h3>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+            <h3 className="card-title" style={{ margin: 0 }}>
+              {hasSearchQuery ? `Matching Transactions (${filteredTransactions.length})` : `Recent Transactions (${periodLabel})`}
+            </h3>
+            {filteredTransactions.length > 5 && (
+              <button
+                type="button"
+                onClick={() => navigate('/transactions')}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--primary)',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                View all →
+              </button>
+            )}
+          </div>
           <div className="table-wrapper">
             {filteredTransactions.length === 0 ? (
-              <p style={{ color: 'var(--text-muted)', fontSize: '14px', padding: '20px 0', textAlign: 'center' }}>{searchQuery ? 'No matching transactions found.' : 'No transactions yet. Add one to get started!'}</p>
+              <p style={{ color: 'var(--text-muted)', fontSize: '14px', padding: '20px 0', textAlign: 'center' }}>
+                {hasSearchQuery ? `No matching transactions found for "${searchQuery.trim()}".` : 'No transactions for this period.'}
+              </p>
             ) : (
               <table className="data-table">
                 <thead>
@@ -284,24 +400,31 @@ export default function Dashboard({ transactions = [], isDarkMode, searchQuery }
                 </thead>
                 <tbody>
                   {filteredTransactions.slice(0, 5).map((t) => {
-                    const CategoryIcon = t.category === 'Food' ? '🍔' : t.category === 'Home Rent' ? '🏠' : t.category === 'Salary' ? '💼' : t.category === 'Transport' ? '🚗' : t.category === 'Shopping' ? '🛍️' : '📁';
+                    const typeLower = (t.type || 'expense').toLowerCase();
+                    const categoryName = t.category || 'Other';
+                    const CategoryIcon = categoryName === 'Food' ? '🍔' : categoryName === 'Home Rent' ? '🏠' : categoryName === 'Salary' ? '💼' : categoryName === 'Transport' ? '🚗' : categoryName === 'Shopping' ? '🛍️' : '📁';
                     return (
                       <tr key={t._id}>
-                        <td style={{ color: 'var(--text-muted)' }}>{new Date(t.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</td>
+                        <td style={{ color: 'var(--text-muted)' }}>{formatTransactionDate(t.date)}</td>
                         <td style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <span style={{ fontSize: '18px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '32px', height: '32px', borderRadius: '8px', background: 'var(--bg-main)' }}>{CategoryIcon}</span>
-                          {t.category}
+                          <div>
+                            <div>{categoryName}</div>
+                            {t.description && (
+                              <div style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-muted)' }}>{t.description}</div>
+                            )}
+                          </div>
                         </td>
                         <td>
-                          <span className={`badge badge-${t.type.toLowerCase()}`}>
-                            {t.type.charAt(0).toUpperCase() + t.type.slice(1)}
+                          <span className={`badge badge-${typeLower}`}>
+                            {typeLower.charAt(0).toUpperCase() + typeLower.slice(1)}
                           </span>
                         </td>
-                        <td style={{ fontWeight: 700, color: t.type === 'income' ? 'var(--success)' : 'var(--danger)', textAlign: 'right' }}>
-                          {t.type === 'income' ? '+' : '-'}₹{t.amount.toFixed(2)}
+                        <td style={{ fontWeight: 700, color: typeLower === 'income' ? 'var(--success)' : 'var(--danger)', textAlign: 'right' }}>
+                          {typeLower === 'income' ? '+' : '-'}₹{(Number(t.amount) || 0).toFixed(2)}
                         </td>
                       </tr>
-                    )
+                    );
                   })}
                 </tbody>
               </table>
@@ -309,9 +432,6 @@ export default function Dashboard({ transactions = [], isDarkMode, searchQuery }
           </div>
         </div>
       </div>
-
-
-
     </div>
   );
 }

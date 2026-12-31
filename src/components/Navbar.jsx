@@ -1,4 +1,4 @@
-import { Moon, Sun, Menu, Search, LogOut } from 'lucide-react';
+import { Moon, Sun, Menu, Search, LogOut, X } from 'lucide-react';
 import { useContext, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AuthContext } from '../context/AuthContext';
@@ -44,11 +44,30 @@ export default function Navbar({ toggleSidebar, isDarkMode, toggleTheme, searchQ
           <Search size={18} className="text-muted" color="var(--text-muted)" />
           <input 
             type="text" 
-            placeholder="Search transactions, insights..." 
+            placeholder="Search e.g. July expense, 2026, Food..." 
             className="search-input"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              title="Clear search"
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: 'var(--text-muted)',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                padding: '2px'
+              }}
+            >
+              <X size={16} />
+            </button>
+          )}
         </div>
       </div>
 
